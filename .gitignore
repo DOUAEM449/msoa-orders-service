@@ -1,0 +1,9 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+# db/orders.db is tracked on purpose: the initial SQLite data, migrated in Lab 8 (Q7)
+*.db
+!db/orders.db

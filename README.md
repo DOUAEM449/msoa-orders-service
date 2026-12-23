@@ -1,64 +1,82 @@
-# Orders service
+# Orders — microservice de gestion des commandes
 
-FastAPI service that creates and manages orders. It owns a PostgreSQL database (Lab 8) and
-coordinates Catalog product lookups and Inventory stock reservations over HTTP.
+Projet MSOA, Master Big Data & Data Science · **Douae Moussaoui**
 
-## Run
+Orders crée et suit les commandes d'une plateforme e-commerce. Il fait partie du projet d'équipe [MSOA-E-com-Microservices](https://github.com/DOUAEM449/MSOA-E-com-Microservices), où se trouvent les autres services, l'API Gateway et le frontend.
 
-```powershell
-docker compose up -d --wait orders-db   # from the repository root: PostgreSQL on port 5434
-cd services\orders
-python -m pip install -r requirements.txt
-python migrate_sqlite_to_postgres.py    # once: copies db/orders.db into PostgreSQL
-python main.py
+**Technologies** : Python 3.12, FastAPI, PostgreSQL, gRPC, Kafka, Docker, Kubernetes.
+
+## Lancer
+
+Il faut seulement Docker.
+
+```bash
+docker compose up -d --build --wait orders
 ```
 
-The service listens on `0.0.0.0:8084` by default. Configuration is read from:
+Documentation interactive : <http://localhost:8084/docs>
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `PORT` | `8084` | HTTP listening port |
-| `CATALOG_URL` | `http://localhost:8082` | Catalog service base URL |
-| `INVENTORY_URL` | `http://localhost:8083` | Inventory service base URL |
-| `ORDERS_DATABASE_URL` | `postgresql://orders:orders@127.0.0.1:5434/orders` | PostgreSQL address |
+Pour copier les données SQLite de départ dans PostgreSQL (Python 3.12 sur le PC) :
 
-Interactive API documentation is available at `/docs`.
-
-The detailed contract is available in [API_CONTRACT.md](API_CONTRACT.md).
+```bash
+pip install -r requirements.txt
+python migrate_sqlite_to_postgres.py
+```
 
 ## API
 
-- `GET /api/orders?userId=<id>` — list a user's orders, newest first.
-- `GET /api/orders/{id}` — get an order and its line items.
-- `POST /api/orders` — create an order from `{ "userId", "customer", "items" }`.
-  The service reads product names and prices from Catalog, reserves stock, then
-  saves the order. The client-supplied price is never trusted.
-- `PATCH /api/orders/{id}/status` — advance through `PENDING_PAYMENT -> PAID ->
-  SHIPPED -> DELIVERED`; set `CANCELLED` only to invoke the cancellation workflow.
-- `POST /api/orders/{id}/cancel` — cancel an unshipped order and release its
-  reserved inventory.
-- `GET /` and `GET /health` — health checks.
+| Méthode | Adresse | Rôle |
+|---|---|---|
+| `GET` | `/api/orders?userId=<id>` | Commandes d'un client |
+| `GET` | `/api/orders/{id}` | Une commande et ses articles |
+| `POST` | `/api/orders` | Créer une commande |
+| `PATCH` | `/api/orders/{id}/status` | Avancer : `PENDING_PAYMENT` → `PAID` → `SHIPPED` → `DELIVERED` |
+| `POST` | `/api/orders/{id}/cancel` | Annuler et rendre le stock |
+| `GET` | `/health` | État du service |
 
-All errors use `{"message":"..."}`. Invalid input is returned with HTTP 400;
-invalid status transitions and unavailable stock use HTTP 409.
+Contrat complet : [API_CONTRACT.md](API_CONTRACT.md).
 
-The tables are created at application startup without deleting existing data.
-Database writes use transactions and parameterized statements. Catalog and
-Inventory calls use an async HTTP client with bounded connection and response
-timeouts. Inventory is released if persistence fails after a successful
-reservation; a cancellation status is restored if inventory release fails.
-Order events go through the `order_outbox` table, then to Kafka (`outbox.py`). The
-order Saga is in `saga.py`; it needs an Inventory that accepts `orderId` (Lab 8).
+Exemple :
 
-The service permits the React development origin `http://localhost:5173` and
-only the requested HTTP methods and headers. Authentication/authorization must
-be enforced by the API gateway or an agreed token-validation integration; this
-service uses the frontend's `userId` query/body contract and does not validate
-the Authorization token.
+```bash
+curl -X POST http://localhost:8084/api/orders -H "Content-Type: application/json" \
+  -d '{"userId":"user-1","customer":{"name":"Test","address":"1 rue","city":"Casablanca"},"items":[{"productId":4,"quantity":1}]}'
+```
+
+## Communication avec les autres services
+
+| Service | Moyen | Pourquoi |
+|---|---|---|
+| Catalog | REST | Lire le nom et le prix |
+| Inventory | gRPC ([`proto/inventory.proto`](proto/inventory.proto)) | Vérifier, réserver et rendre le stock |
+| Analytics, Dashboard | Événements Kafka | `OrderCreated`, `OrderStatusChanged` |
+
+## Où trouver le travail de chaque lab
+
+| Lab | Contenu | Fichiers |
+|---|---|---|
+| 1 à 3 | API REST et contrat | [main.py](main.py), [service.py](service.py), [API_CONTRACT.md](API_CONTRACT.md) |
+| 4 | gRPC et Kafka | [inventory_client.py](inventory_client.py), [outbox.py](outbox.py) |
+| 6 | Conteneur | [Dockerfile](Dockerfile), [compose.yaml](compose.yaml) |
+| 7 | Kubernetes, NGINX, tolérance aux pannes | [k8s/](k8s/), [réponses](docs/lab7-orders-answers.md), [preuves](docs/lab7-evidence/) |
+| 8 | PostgreSQL, Saga, événements | [database.py](database.py), [saga.py](saga.py), [outbox.py](outbox.py), [réponses](docs/lab8-orders-answers.md) |
+
+Le lab 5 (API Gateway) est dans le [dépôt de l'équipe](https://github.com/DOUAEM449/MSOA-E-com-Microservices/tree/main/services/api-gateway).
 
 ## Tests
 
-```powershell
-python -m pip install -r requirements-dev.txt
-python -m pytest
+```bash
+docker compose up -d --wait orders-db
+pip install -r requirements-dev.txt
+pytest
 ```
+
+## Limites connues
+
+- Les fichiers Kubernetes sont ceux du Lab 7 : ils utilisent l'image 1.0, avec SQLite.
+- `compose.yaml` utilise la dernière image publiée d'Inventory (Lab 6), qui ne connaît pas encore `orderId`. La Saga complète a été testée avec la version Lab 8 d'Inventory.
+- Annuler une commande déjà payée rend le stock, mais ne rembourse pas le paiement.
+
+## Contributions
+
+L'historique Git est celui du dépôt d'équipe. Youssef a écrit le premier client gRPC, Amal les premiers événements Kafka et la première version de la Saga, et Salma le premier Dockerfile.

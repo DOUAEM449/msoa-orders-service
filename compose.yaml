@@ -1,0 +1,81 @@
+# Orders with what it needs: its PostgreSQL database, Kafka, Catalog and Inventory.
+#   docker compose up -d --build --wait orders
+#   docker compose down            (the named volumes keep the data)
+services:
+  orders:
+    build: .
+    image: douaemoussaoui1/orders-service:2.0
+    restart: unless-stopped
+    ports:
+      - "8084:8084"
+    environment:
+      ORDERS_DATABASE_URL: postgresql://orders:${ORDERS_DB_PASSWORD:-orders}@orders-db:5432/orders
+      CATALOG_URL: http://catalog:8082
+      INVENTORY_URL: http://inventory:8083
+      INVENTORY_GRPC_ADDR: inventory:50051
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      KAFKA_TOPIC: ecommerce-events
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8084/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    depends_on:
+      orders-db: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+      catalog: { condition: service_started }
+      inventory: { condition: service_started }
+
+  orders-db:
+    image: postgres:17
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5434:5432"     # for the migration and the tests, from the PC only
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: ${ORDERS_DB_PASSWORD:-orders}
+    volumes:
+      - orders-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "orders", "-d", "orders"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # The two services Orders calls, by their authors (Salma, Amal)
+  catalog:
+    image: salmaelouarrate/catalog-service:v1
+  inventory:
+    image: amalguerdani/inventory-service:lab6
+
+  kafka:
+    image: apache/kafka:3.8.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:19092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:19092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  kafka-init:
+    image: apache/kafka:3.8.0
+    restart: "no"
+    depends_on:
+      kafka: { condition: service_healthy }
+    command: ["/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:19092", "--create", "--if-not-exists", "--topic", "ecommerce-events", "--partitions", "3", "--replication-factor", "1"]
+
+volumes:
+  orders-pgdata:
