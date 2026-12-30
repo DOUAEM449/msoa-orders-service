@@ -17,7 +17,5 @@ db/*.db-journal
 # Secrets and VCS
 .env
 .git/
-docs/
+secrets/
 k8s/
-proto/
-compose.yaml

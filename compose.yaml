@@ -1,10 +1,11 @@
-# Orders with what it needs: its PostgreSQL database, Kafka, Catalog and Inventory.
+# Orders with what it needs: its PostgreSQL database, Kafka, Auth, Catalog and Inventory.
+#   bash scripts/make_secrets.sh && bash scripts/make_service_certs.sh     once (Git Bash)
 #   docker compose up -d --build --wait orders
 #   docker compose down            (the named volumes keep the data)
 services:
   orders:
     build: .
-    image: douaemoussaoui1/orders-service:2.0
+    image: douaemoussaoui1/orders-service:3.0
     restart: unless-stopped
     ports:
       - "8084:8084"
@@ -15,6 +16,11 @@ services:
       INVENTORY_GRPC_ADDR: inventory:50051
       KAFKA_BOOTSTRAP_SERVERS: kafka:19092
       KAFKA_TOPIC: ecommerce-events
+      JWT_PUBLIC_KEY_FILE: /etc/jwt/public.pem   # public key of Auth only
+      TLS_DIR: /etc/tls                          # mTLS: server on 8444, client of Inventory
+    volumes:
+      - ./secrets/auth/jwt/public.pem:/etc/jwt/public.pem:ro
+      - ./secrets/orders:/etc/tls:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8084/health')"]
       interval: 5s
@@ -25,6 +31,7 @@ services:
       kafka-init: { condition: service_completed_successfully }
       catalog: { condition: service_started }
       inventory: { condition: service_started }
+      auth: { condition: service_started }
 
   orders-db:
     image: postgres:17
@@ -47,7 +54,48 @@ services:
   catalog:
     image: salmaelouarrate/catalog-service:v1
   inventory:
-    image: amalguerdani/inventory-service:lab6
+    image: amalguerdani/inventory-service:lab9
+    environment:
+      DATABASE_URL: postgresql://inventory:inventory@inventory-db:5432/inventory
+      KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+      JWT_PUBLIC_KEY_FILE: /etc/jwt/public.pem
+      GRPC_TLS_DIR: /etc/tls                     # accepts only the certificate of Orders
+    volumes:
+      - ./secrets/auth/jwt/public.pem:/etc/jwt/public.pem:ro
+      - ./secrets/inventory:/etc/tls:ro
+    depends_on:
+      inventory-db: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+  inventory-db:
+    image: postgres:17
+    environment: { POSTGRES_DB: inventory, POSTGRES_USER: inventory, POSTGRES_PASSWORD: inventory }
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "inventory", "-d", "inventory"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Published image of Youssef: gives the JWTs
+  auth:
+    image: youssefelalem/auth-service:3.0
+    ports:
+      - "8081:8081"
+    environment:
+      AUTH_DATABASE_URL: postgresql://auth:auth@auth-db:5432/auth
+      JWT_PRIVATE_KEY_FILE: /etc/jwt/private.pem
+      JWT_PUBLIC_KEY_FILE: /etc/jwt/public.pem
+    volumes:
+      - ./secrets/auth/jwt:/etc/jwt:ro
+    depends_on:
+      auth-db: { condition: service_healthy }
+  auth-db:
+    image: postgres:17
+    environment: { POSTGRES_DB: auth, POSTGRES_USER: auth, POSTGRES_PASSWORD: auth }
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "auth", "-d", "auth"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   kafka:
     image: apache/kafka:3.8.0

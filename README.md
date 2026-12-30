@@ -4,13 +4,17 @@ Projet MSOA, Master Big Data & Data Science · **Douae Moussaoui**
 
 Orders crée et suit les commandes d'une plateforme e-commerce. Il fait partie du projet d'équipe [MSOA-E-com-Microservices](https://github.com/DOUAEM449/MSOA-E-com-Microservices), où se trouvent les autres services, l'API Gateway et le frontend.
 
-**Technologies** : Python 3.12, FastAPI, PostgreSQL, gRPC, Kafka, Docker, Kubernetes.
+**Technologies** : Python 3.12, FastAPI, PostgreSQL, gRPC, Kafka, JWT, mTLS, Docker, Kubernetes.
+
+**Image Docker** : [douaemoussaoui1/orders-service](https://hub.docker.com/r/douaemoussaoui1/orders-service)
 
 ## Lancer
 
-Il faut seulement Docker.
+Il faut Docker et Git Bash.
 
 ```bash
+bash scripts/make_secrets.sh          # une fois : clés JWT et autorité de certification
+bash scripts/make_service_certs.sh    # une fois : certificats mTLS
 docker compose up -d --build --wait orders
 ```
 
@@ -36,11 +40,17 @@ python migrate_sqlite_to_postgres.py
 
 Contrat complet : [API_CONTRACT.md](API_CONTRACT.md).
 
-Exemple :
+Toutes les adresses `/api/orders` demandent un JWT d'Auth. Un client voit et modifie seulement ses commandes ; changer un statut est réservé à un ADMIN, à Payments et à Shipping.
+
+Exemple (le compte est créé dans Auth, sur le port 8081) :
 
 ```bash
-curl -X POST http://localhost:8084/api/orders -H "Content-Type: application/json" \
-  -d '{"userId":"user-1","customer":{"name":"Test","address":"1 rue","city":"Casablanca"},"items":[{"productId":4,"quantity":1}]}'
+A=http://localhost:8081/api/auth; J='Content-Type: application/json'
+curl -s -X POST $A/register -H "$J" -d '{"name":"Test","email":"test@example.com","password":"Test-2026"}'
+curl -s -X POST $A/login    -H "$J" -d '{"email":"test@example.com","password":"Test-2026"}'
+# copier "token" et "user.id" de la réponse
+curl -X POST http://localhost:8084/api/orders -H "$J" -H "Authorization: Bearer <token>" \
+  -d '{"userId":"<user.id>","customer":{"name":"Test","address":"1 rue","city":"Casablanca"},"items":[{"productId":4,"quantity":1}]}'
 ```
 
 ## Communication avec les autres services
@@ -48,7 +58,8 @@ curl -X POST http://localhost:8084/api/orders -H "Content-Type: application/json
 | Service | Moyen | Pourquoi |
 |---|---|---|
 | Catalog | REST | Lire le nom et le prix |
-| Inventory | gRPC ([`proto/inventory.proto`](proto/inventory.proto)) | Vérifier, réserver et rendre le stock |
+| Inventory | gRPC en mTLS ([`proto/inventory.proto`](proto/inventory.proto)) | Vérifier, réserver et rendre le stock |
+| Payments, Shipping | mTLS, port 8444 ([serve.py](serve.py)) | Lire une commande et changer son statut |
 | Analytics, Dashboard | Événements Kafka | `OrderCreated`, `OrderStatusChanged` |
 
 ## Où trouver le travail de chaque lab
@@ -60,8 +71,9 @@ curl -X POST http://localhost:8084/api/orders -H "Content-Type: application/json
 | 6 | Conteneur | [Dockerfile](Dockerfile), [compose.yaml](compose.yaml) |
 | 7 | Kubernetes, NGINX, tolérance aux pannes | [k8s/](k8s/), [réponses](docs/lab7-orders-answers.md), [preuves](docs/lab7-evidence/) |
 | 8 | PostgreSQL, Saga, événements | [database.py](database.py), [saga.py](saga.py), [outbox.py](outbox.py), [réponses](docs/lab8-orders-answers.md) |
+| 9 | Autoscaling, JWT, mTLS, OAuth 2.0 | [security.py](security.py), [serve.py](serve.py), [refunds.py](refunds.py), [k8s/hpa.yaml](k8s/hpa.yaml), [réponses](docs/lab9-answers.md), [preuves](docs/lab9-evidence/douae/) |
 
-Le lab 5 (API Gateway) est dans le [dépôt de l'équipe](https://github.com/DOUAEM449/MSOA-E-com-Microservices/tree/main/services/api-gateway).
+Le lab 5 (API Gateway) est dans le [dépôt de l'équipe](https://github.com/DOUAEM449/msoa-api-gateway).
 
 ## Tests
 
@@ -73,9 +85,9 @@ pytest
 
 ## Limites connues
 
-- Les fichiers Kubernetes sont ceux du Lab 7 : ils utilisent l'image 1.0, avec SQLite.
-- `compose.yaml` utilise la dernière image publiée d'Inventory (Lab 6), qui ne connaît pas encore `orderId`. La Saga complète a été testée avec la version Lab 8 d'Inventory.
-- Annuler une commande déjà payée rend le stock, mais ne rembourse pas le paiement.
+- Un JWT volé reste valable jusqu'à 30 minutes.
+- Le remboursement d'une commande annulée demande `PAYMENTS_REFUND_URL` ; sans cette variable, la demande attend dans la base.
+- Une seule instance PostgreSQL : la réplication n'est pas déployée.
 
 ## Contributions
 
